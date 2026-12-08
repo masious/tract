@@ -1,0 +1,84 @@
+name: fairtoy
+
+# `docker compose up` starts everything, in this order:
+#   db       PostgreSQL; on an empty volume, creates the two roles and both databases
+#   migrate  runs Alembic and the seed as the owner role, then exits
+#   api      the FastAPI app, connected as the app role only
+#   web      the built SPA; forwards /api to `api`
+# `docker compose up -d db` still starts the database alone, for local development.
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      OWNER_DB_USER: ${OWNER_DB_USER:-fairtoy_owner}
+      OWNER_DB_PASSWORD: ${OWNER_DB_PASSWORD:-fairtoy_owner}
+      APP_DB_USER: ${APP_DB_USER:-fairtoy_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-fairtoy_app}
+      DB_NAME: ${DB_NAME:-fairtoy}
+      TEST_DB_NAME: ${TEST_DB_NAME:-fairtoy_test}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP on purpose: during first-start init the server listens on the unix
+      # socket only, so this stays unhealthy until roles and databases exist.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d $$DB_NAME"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: ./backend
+    # The only container that holds the owner role's password. Both steps are
+    # safe to repeat: Alembic applies what is missing, the seed skips a seeded database.
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-fairtoy}
+      OWNER_DB_USER: ${OWNER_DB_USER:-fairtoy_owner}
+      OWNER_DB_PASSWORD: ${OWNER_DB_PASSWORD:-fairtoy_owner}
+      SEED_DATA_DIR: /srv/toy_data
+    volumes:
+      - ./toy_data:/srv/toy_data:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: ./backend
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-fairtoy}
+      APP_DB_USER: ${APP_DB_USER:-fairtoy_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-fairtoy_app}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-outside-local-dev}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=2)"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build: ./frontend
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:

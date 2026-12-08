@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+dist/
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/
+
+# Local config and editors
+.env
+.DS_Store
+.idea/
+.vscode/
